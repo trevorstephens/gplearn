@@ -173,6 +173,7 @@ class BaseSymbolic(BaseEstimator, metaclass=ABCMeta):
                  generations=20,
                  tournament_size=20,
                  stopping_criteria=0.0,
+                 stopping_on='raw',
                  const_range=(-1., 1.),
                  init_depth=(2, 6),
                  init_method='half and half',
@@ -200,6 +201,7 @@ class BaseSymbolic(BaseEstimator, metaclass=ABCMeta):
         self.generations = generations
         self.tournament_size = tournament_size
         self.stopping_criteria = stopping_criteria
+        self.stopping_on = stopping_on
         self.const_range = const_range
         self.init_depth = init_depth
         self.init_method = init_method
@@ -323,6 +325,10 @@ class BaseSymbolic(BaseEstimator, metaclass=ABCMeta):
 
         else:
             X, y = validate_data(self, X, y, y_numeric=True)
+
+        if self.stopping_on not in ('raw', 'penalized'):
+            raise ValueError("stopping_on must be 'raw' or 'penalized', "
+                             "got %r." % (self.stopping_on,))
 
         hall_of_fame = self.hall_of_fame
         if hall_of_fame is None:
@@ -505,8 +511,23 @@ class BaseSymbolic(BaseEstimator, metaclass=ABCMeta):
 
             parsimony_coefficient = None
             if self.parsimony_coefficient == 'auto':
-                parsimony_coefficient = (np.cov(length, fitness)[1, 0] /
-                                         np.var(length))
+                # Non-finite fitness (overflowed programs) would make the
+                # covariance nan and hence every penalized fitness nan.
+                # Estimate the coefficient from finite programs only.
+                finite = np.isfinite(fitness)
+                if finite.sum() > 1 and np.var(
+                        np.asarray(length)[finite]) > 0:
+                    parsimony_coefficient = (
+                        np.cov(np.asarray(length)[finite],
+                               np.asarray(fitness)[finite])[1, 0] /
+                        np.var(np.asarray(length)[finite]))
+                else:
+                    parsimony_coefficient = 0.0
+                if not np.isfinite(parsimony_coefficient):
+                    # Covariance overflow with astronomically scaled
+                    # fitness; fall back to no parsimony pressure rather
+                    # than infinite penalized fitnesses.
+                    parsimony_coefficient = 0.0
             for program in population:
                 program.fitness_ = program.fitness(parsimony_coefficient)
 
@@ -550,19 +571,41 @@ class BaseSymbolic(BaseEstimator, metaclass=ABCMeta):
             if self.verbose:
                 self._verbose_reporter(self.run_details_)
 
-            # Check for early stopping
+            # Check for early stopping. By default this compares the
+            # raw fitness against stopping_criteria (historical
+            # behaviour); with stopping_on='penalized' it compares the
+            # parsimony-penalized fitness used by tournament selection,
+            # so a large parsimony coefficient can actually control
+            # bloat through the stopping rule (issue #284).
+            if self.stopping_on == 'penalized':
+                stopping_fitness = [program.fitness_
+                                    for program in population]
+            else:
+                stopping_fitness = fitness
             if self._metric.greater_is_better:
-                best_fitness = fitness[np.argmax(fitness)]
+                best_fitness = stopping_fitness[np.argmax(stopping_fitness)]
                 if best_fitness >= self.stopping_criteria:
                     break
             else:
-                best_fitness = fitness[np.argmin(fitness)]
+                best_fitness = stopping_fitness[np.argmin(stopping_fitness)]
                 if best_fitness <= self.stopping_criteria:
                     break
 
+        # With stopping_on='penalized', the hall of fame / final program
+        # are also chosen by penalized fitness, matching tournament
+        # selection; otherwise the historical raw-fitness choice is kept.
+        # run_details_ always reports raw fitness either way.
+        if self.stopping_on == 'penalized':
+            selection_fitness = [
+                program.fitness_ if program.fitness_ is not None
+                else program.raw_fitness_
+                for program in self._programs[-1]]
+        else:
+            selection_fitness = fitness
+
         if isinstance(self, TransformerMixin):
             # Find the best individuals in the final generation
-            fitness = np.array(fitness)
+            fitness = np.array(selection_fitness)
             if self._metric.greater_is_better:
                 hall_of_fame = fitness.argsort(kind="stable")[::-1][:self.hall_of_fame]
             else:
@@ -595,9 +638,11 @@ class BaseSymbolic(BaseEstimator, metaclass=ABCMeta):
         else:
             # Find the best individual in the final generation
             if self._metric.greater_is_better:
-                self._program = self._programs[-1][np.argmax(fitness)]
+                self._program = self._programs[-1][
+                    np.argmax(selection_fitness)]
             else:
-                self._program = self._programs[-1][np.argmin(fitness)]
+                self._program = self._programs[-1][
+                    np.argmin(selection_fitness)]
 
         return self
 
@@ -628,6 +673,17 @@ class SymbolicRegressor(RegressorMixin, BaseSymbolic):
 
     stopping_criteria : float, optional (default=0.0)
         The required metric value required in order to stop evolution early.
+        Compared against the raw fitness by default; see `stopping_on`.
+
+    stopping_on : str, optional (default='raw')
+        Which fitness `stopping_criteria` is compared against, and which
+        fitness chooses the final program (or hall of fame for the
+        transformer). 'raw' (default) is the historical behaviour: the
+        unpenalized metric. 'penalized' uses the parsimony-penalized
+        fitness that tournament selection already uses, so a large
+        `parsimony_coefficient` controls program size through stopping
+        and final selection as well. `run_details_` reports raw fitness
+        in both modes.
 
     const_range : tuple of two floats, or None, optional (default=(-1., 1.))
         The range of constants to include in the formulas. If None then no
@@ -805,6 +861,7 @@ class SymbolicRegressor(RegressorMixin, BaseSymbolic):
                  generations=20,
                  tournament_size=20,
                  stopping_criteria=0.0,
+                 stopping_on='raw',
                  const_range=(-1., 1.),
                  init_depth=(2, 6),
                  init_method='half and half',
@@ -828,6 +885,7 @@ class SymbolicRegressor(RegressorMixin, BaseSymbolic):
             generations=generations,
             tournament_size=tournament_size,
             stopping_criteria=stopping_criteria,
+            stopping_on=stopping_on,
             const_range=const_range,
             init_depth=init_depth,
             init_method=init_method,
@@ -911,6 +969,17 @@ class SymbolicClassifier(ClassifierMixin, BaseSymbolic):
 
     stopping_criteria : float, optional (default=0.0)
         The required metric value required in order to stop evolution early.
+        Compared against the raw fitness by default; see `stopping_on`.
+
+    stopping_on : str, optional (default='raw')
+        Which fitness `stopping_criteria` is compared against, and which
+        fitness chooses the final program (or hall of fame for the
+        transformer). 'raw' (default) is the historical behaviour: the
+        unpenalized metric. 'penalized' uses the parsimony-penalized
+        fitness that tournament selection already uses, so a large
+        `parsimony_coefficient` controls program size through stopping
+        and final selection as well. `run_details_` reports raw fitness
+        in both modes.
 
     const_range : tuple of two floats, or None, optional (default=(-1., 1.))
         The range of constants to include in the formulas. If None then no
@@ -1094,6 +1163,7 @@ class SymbolicClassifier(ClassifierMixin, BaseSymbolic):
                  generations=20,
                  tournament_size=20,
                  stopping_criteria=0.0,
+                 stopping_on='raw',
                  const_range=(-1., 1.),
                  init_depth=(2, 6),
                  init_method='half and half',
@@ -1119,6 +1189,7 @@ class SymbolicClassifier(ClassifierMixin, BaseSymbolic):
             generations=generations,
             tournament_size=tournament_size,
             stopping_criteria=stopping_criteria,
+            stopping_on=stopping_on,
             const_range=const_range,
             init_depth=init_depth,
             init_method=init_method,
@@ -1241,6 +1312,17 @@ class SymbolicTransformer(TransformerMixin, BaseSymbolic):
 
     stopping_criteria : float, optional (default=1.0)
         The required metric value required in order to stop evolution early.
+        Compared against the raw fitness by default; see `stopping_on`.
+
+    stopping_on : str, optional (default='raw')
+        Which fitness `stopping_criteria` is compared against, and which
+        fitness chooses the final program (or hall of fame for the
+        transformer). 'raw' (default) is the historical behaviour: the
+        unpenalized metric. 'penalized' uses the parsimony-penalized
+        fitness that tournament selection already uses, so a large
+        `parsimony_coefficient` controls program size through stopping
+        and final selection as well. `run_details_` reports raw fitness
+        in both modes.
 
     const_range : tuple of two floats, or None, optional (default=(-1., 1.))
         The range of constants to include in the formulas. If None then no
@@ -1411,6 +1493,7 @@ class SymbolicTransformer(TransformerMixin, BaseSymbolic):
                  generations=20,
                  tournament_size=20,
                  stopping_criteria=1.0,
+                 stopping_on='raw',
                  const_range=(-1., 1.),
                  init_depth=(2, 6),
                  init_method='half and half',
@@ -1436,6 +1519,7 @@ class SymbolicTransformer(TransformerMixin, BaseSymbolic):
             generations=generations,
             tournament_size=tournament_size,
             stopping_criteria=stopping_criteria,
+            stopping_on=stopping_on,
             const_range=const_range,
             init_depth=init_depth,
             init_method=init_method,
