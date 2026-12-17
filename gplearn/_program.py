@@ -464,6 +464,19 @@ class _Program(object):
             y_pred = self.transformer(y_pred)
         raw_fitness = self.metric(y, y_pred, sample_weight)
 
+        if not np.isfinite(raw_fitness):
+            # Overflow in a program (e.g. a user-supplied exp, or a chain
+            # of multiplications) can produce inf/nan predictions and
+            # hence a non-finite metric. A nan would poison every
+            # argmin/argmax it touches (tournament, best individual,
+            # hall of fame), letting a broken program be selected over
+            # finite ones. Map any non-finite value -- including a
+            # spuriously "perfect" -inf/+inf -- to the worst possible
+            # fitness for the metric's direction, so such programs are
+            # simply never selected while a finite program exists.
+            raw_fitness = (-np.inf if self.metric.greater_is_better
+                           else np.inf)
+
         return raw_fitness
 
     def fitness(self, parsimony_coefficient=None):
