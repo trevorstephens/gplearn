@@ -7,6 +7,15 @@ Release History
 Version 0.5.0
 -------------
 
+- Added ``stopping_on`` parameter to all estimators. With
+  ``stopping_on='penalized'``, ``stopping_criteria`` is compared against
+  the parsimony-penalized fitness used by tournament selection (and the
+  final program / hall of fame are chosen by it), instead of the raw
+  fitness. The default ``'raw'`` preserves the previous behaviour.
+- Non-finite raw fitness (e.g. from overflow in a user-supplied ``exp``
+  or multiplication chains) is now mapped to the worst possible fitness
+  for the metric, instead of ``nan`` poisoning selection. The ``'auto'``
+  parsimony coefficient is estimated from finite-fitness programs only.
 
 Version 0.4.3 - 6 Jan 2026
 --------------------------
