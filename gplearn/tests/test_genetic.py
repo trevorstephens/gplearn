@@ -32,6 +32,7 @@ from gplearn.fitness import _fitness_map
 from gplearn.functions import (add2, sub2, mul2, div2, sqrt1, log1, abs1, max2,
                                min2)
 from gplearn.functions import _Function
+from gplearn.functions import make_function
 
 # load the diabetes dataset and randomly permute it
 rng = check_random_state(0)
@@ -765,6 +766,75 @@ def test_early_stopping():
                                stopping_criteria=100, random_state=0)
     est1.fit(cancer.data[:400, :], cancer.target[:400])
     assert(len(est1._programs) == 2)
+
+
+def test_stopping_on_penalized():
+    """Check stopping_on='penalized' uses penalized fitness (issue #284)"""
+
+    rng = check_random_state(0)
+    X = rng.uniform(-1, 1, (200, 2))
+    y = X[:, 0] + X[:, 1]
+    kwargs = dict(population_size=500, generations=20, tournament_size=20,
+                  stopping_criteria=0.5, parsimony_coefficient=1.0,
+                  random_state=0)
+
+    # Default ('raw'): stops in the first generation as soon as a program
+    # reaches raw MAE <= 0.5, even though every penalized fitness is > 0.5
+    # and the selected program is not the penalized-best individual.
+    est = SymbolicRegressor(**kwargs).fit(X, y)
+    assert len(est.run_details_['generation']) == 1
+    assert est._program.raw_fitness_ <= 0.5
+    assert min(p.fitness_ for p in est._programs[-1]) > 0.5
+
+    # 'penalized': the same criterion is compared against penalized
+    # fitness, which cannot reach 0.5 here (parsimony adds >= 1.0 per
+    # node), so evolution runs all generations and the final program is
+    # the penalized-best individual of the final population.
+    est = SymbolicRegressor(stopping_on='penalized', **kwargs).fit(X, y)
+    assert len(est.run_details_['generation']) == 20
+    assert est._program.fitness_ == min(p.fitness_
+                                        for p in est._programs[-1])
+    assert est._program.length_ == 1
+
+    # Transformer hall of fame follows the same basis.
+    kwargs = dict(population_size=500, hall_of_fame=50, n_components=5,
+                  generations=10, stopping_criteria=0.99,
+                  parsimony_coefficient=0.1, metric='pearson',
+                  random_state=0)
+    est = SymbolicTransformer(**kwargs).fit(X, y)
+    assert len(est.run_details_['generation']) == 1
+    est = SymbolicTransformer(stopping_on='penalized', **kwargs).fit(X, y)
+    assert len(est.run_details_['generation']) == 10
+    assert all(p.length_ == 3 for p in est._best_programs)
+
+    with pytest.raises(ValueError, match="stopping_on"):
+        SymbolicRegressor(stopping_on='bogus').fit(X, y)
+
+
+def test_nonfinite_fitness_does_not_poison_selection():
+    """Overflow (e.g. user-supplied exp) must not select nan programs"""
+
+    exp = make_function(function=np.exp, name='exp', arity=1)
+    rng = check_random_state(0)
+    X = rng.uniform(0, 1000, (100, 1))
+    y = np.sin(X[:, 0] / 100.0)
+    for parsimony_coefficient in (0.001, 'auto'):
+        with np.errstate(all='ignore'):
+            est = SymbolicRegressor(
+                population_size=500, generations=5, tournament_size=20,
+                stopping_criteria=0.0,
+                parsimony_coefficient=parsimony_coefficient,
+                function_set=('add', 'sub', 'mul', exp),
+                random_state=0).fit(X, y)
+        # No nan fitness anywhere in the final population, the reported
+        # best fitness is finite in every generation, and the selected
+        # program is finite even though overflowed programs exist.
+        assert not np.isnan([p.raw_fitness_
+                             for p in est._programs[-1]]).any()
+        assert not np.isnan([p.fitness_
+                             for p in est._programs[-1]]).any()
+        assert np.isfinite(est.run_details_['best_fitness']).all()
+        assert np.isfinite(est._program.raw_fitness_)
 
 
 def test_verbose_output():
