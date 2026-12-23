@@ -575,6 +575,19 @@ class BaseSymbolic(BaseEstimator, metaclass=ABCMeta):
 
             with np.errstate(divide='ignore', invalid='ignore'):
                 correlations = np.abs(np.corrcoef(evaluation))
+            if np.isnan(correlations).any():
+                # Correlation is undefined for constant programs. Identical
+                # constants are perfectly correlated (so duplicates are
+                # removed first); a constant is uncorrelated with anything
+                # else. Leaving NaNs in place makes argmax below remove
+                # arbitrary components and lets duplicates survive.
+                constant = np.std(evaluation, axis=1) == 0
+                means = np.mean(evaluation, axis=1)
+                identical_constant = (constant[:, None] & constant[None, :]
+                                      & (means[:, None] == means[None, :]))
+                correlations = np.where(np.isnan(correlations),
+                                        np.where(identical_constant, 1., 0.),
+                                        correlations)
             np.fill_diagonal(correlations, 0.)
             components = list(range(self.hall_of_fame))
             indices = list(range(self.hall_of_fame))

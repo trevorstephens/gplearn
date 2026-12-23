@@ -1318,3 +1318,20 @@ def test_low_memory_warm_start():
     warm_program = est._program.__str__()
     assert_almost_equal(cold_fitness, warm_fitness)
     assert(cold_program == warm_program)
+
+
+def test_transformer_no_duplicate_constant_components():
+    """Constant programs have undefined correlation with everything, which
+    used to leave NaNs in the component-selection correlation matrix.
+    argmax then removed arbitrary components and identical constant
+    programs could both be selected."""
+    rng = np.random.default_rng(0)
+    X = rng.normal(size=(50, 3))
+    est = SymbolicTransformer(population_size=50, generations=2,
+                              hall_of_fame=10, n_components=3,
+                              function_set=('add', 'sub', 'mul'),
+                              random_state=3)
+    X_new = est.fit_transform(X, np.zeros(50))
+    assert X_new.shape == (50, 3)
+    programs = [str(gp) for gp in est._best_programs]
+    assert len(set(programs)) == len(programs)
